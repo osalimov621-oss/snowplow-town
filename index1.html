@@ -1,0 +1,783 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Snowplow Town</title>
+<meta name="claude:search" content="Snowplow Town is a calm 3D winter town scene. It shows snowy streets, colourful houses with lit windows, street lamps, pine trees and falling snow on a blue evening.">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #14213D; }
+  canvas { display: block; }
+  #error { display: none; color: #EAF2FB; font: 16px sans-serif; padding: 24px; }
+  #hud { position: fixed; left: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); padding: 10px 14px; border-radius: 12px; background: rgba(20,33,61,.82); color: #EAF2FB; font: 15px Nunito, sans-serif; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+  #hud { transition: box-shadow .3s, transform .3s; }
+  #hud.hit { box-shadow: 0 0 0 3px #F47B30, 0 6px 24px rgba(244,123,48,.6); transform: translateY(-4px); }
+  #hud b { color: #FFD27A; }
+  .panel { position: fixed; border-radius: 12px; background: rgba(20,33,61,.82); color: #EAF2FB; font: 15px Nunito, sans-serif; box-shadow: 0 6px 20px rgba(0,0,0,.35); padding: 10px; }
+  #mapbox { right: 12px; top: calc(12px + env(safe-area-inset-top, 0px)); text-align: center; }
+  #map { display: block; width: 130px; height: 130px; margin-bottom: 6px; }
+  #radio { left: 12px; top: calc(12px + env(safe-area-inset-top, 0px)); max-width: calc(100vw - 200px); border-left: 4px solid #FFD27A; opacity: 0; transform: translateY(-12px); transition: opacity .3s, transform .3s; }
+  #radio.on { opacity: 1; transform: none; }
+  #mapbox b { color: #FFD27A; }
+  #night { left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 24px 32px; text-align: center; z-index: 5; }
+  #night[hidden] { display: none; }
+  #stars { color: #FFD27A; font-size: 48px; letter-spacing: 6px; margin: 8px 0; }
+  #next { font: 700 17px Nunito, sans-serif; background: #F47B30; color: #14213D; border: 0; border-radius: 10px; padding: 10px 18px; cursor: pointer; box-shadow: 0 4px 12px rgba(0,0,0,.35); transition: transform .2s, box-shadow .2s; }
+  #next:hover, #next:focus-visible { transform: translateY(-3px); box-shadow: 0 8px 22px rgba(255,210,122,.5); }
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700&display=swap">
+</head>
+<body>
+<div id="hud">Drive: arrows or WASD. Blade: Space. Camera: C. Sound: M.<br> Blade is <b id="blade">down</b><br>Coins: <b id="coins">100</b></div>
+<div class="panel" id="mapbox"><canvas id="map" width="156" height="156"></canvas>Streets clear: <b id="clear">0%</b><br><span id="clock">Night 1, 0:00</span></div>
+<div class="panel" id="radio" role="status"></div>
+<div class="panel" id="night" role="dialog" hidden><div id="result"></div><div id="stars"></div><button id="next"></button></div>
+<p id="error">The town could not load. Check your internet connection and that your browser supports 3D, then refresh the page.</p>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+try {
+// ---------- Basic setup ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#14213D');
+scene.fog = new THREE.Fog('#14213D', 90, 190);
+const camera = new THREE.PerspectiveCamera(40, 1, 1, 400);
+
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  // Move further back on tall phone screens so the town still fits
+  const zoom = Math.max(1, 1.25 / camera.aspect);
+  camera.position.set(48 * zoom, 58 * zoom, 68 * zoom);
+  camera.lookAt(0, 0, 2);
+  scene.fog.near = 90 * zoom;
+  scene.fog.far = 200 * zoom;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------- Lights ----------
+scene.add(new THREE.HemisphereLight('#9fbbe8', '#27324d', 0.75));
+const moon = new THREE.DirectionalLight('#b8ccff', 0.55);
+moon.position.set(-30, 50, 20);
+moon.castShadow = true;
+moon.shadow.mapSize.set(2048, 2048);
+Object.assign(moon.shadow.camera, { left: -50, right: 50, top: 50, bottom: -50 });
+scene.add(moon);
+
+// ---------- Helpers ----------
+// A seeded random number, so the town looks the same every time
+let seed = 7;
+const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+const mat = color => new THREE.MeshLambertMaterial({ color });
+const snowMat = mat('#EAF2FB');
+const darkMat = mat('#2B303B');
+const trunkMat = mat('#5a4032');
+const pineMat = mat('#24554f');
+const glowMat = new THREE.MeshBasicMaterial({ color: '#FFD27A' });
+const dimMat = mat('#1d2a47');
+
+function add(geometry, material, x, y, z, parent = scene) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+
+// A soft round dot, used for lamp glows and snowflakes
+function softDot() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const fade = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  fade.addColorStop(0, 'rgba(255,255,255,1)');
+  fade.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = fade;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+const dot = softDot();
+
+// ---------- Ground and streets ----------
+const streets = [-20, 0, 20];
+const ground = add(new THREE.PlaneGeometry(400, 400), mat('#7f98c2'), 0, 0, 0);
+ground.rotation.x = -Math.PI / 2;
+
+const streetMat = new THREE.MeshPhongMaterial({ color: '#2B303B', shininess: 60, specular: '#333a48' });
+streets.forEach(p => {
+  add(box(78, 0.1, 6), streetMat, 0, 0.05, p); // east to west
+  add(box(6, 0.12, 78), streetMat, p, 0.06, 0); // north to south
+});
+
+// Each block is [centre, size] along one direction
+const blocks = [[-31, 16], [-10, 14], [10, 14], [31, 16]];
+
+// ---------- Houses ----------
+const wallColors = ['#c8584f', '#e0a24a', '#4f8f8b', '#7a68a8', '#5b7fc0', '#d9d0bd', '#b5677f'];
+const walls = wallColors.map(mat);
+
+const chimneys = [];
+function house(x, z, facing) {
+  const g = new THREE.Group();
+  const w = 3.6 + random(), h = 2.4 + random() * 1.2, d = 3.4;
+  const wall = walls[Math.floor(random() * walls.length)];
+  add(box(w, h, d), wall, 0, h / 2, 0, g);
+
+  // Triangle roof: coloured ends, snowy slopes
+  const shape = new THREE.Shape();
+  shape.moveTo(-w / 2 - 0.3, 0);
+  shape.lineTo(w / 2 + 0.3, 0);
+  shape.lineTo(0, 1.8);
+  const roof = new THREE.ExtrudeGeometry(shape, { depth: d + 0.5, bevelEnabled: false });
+  add(roof, [wall, snowMat], 0, h, -(d + 0.5) / 2, g);
+
+  add(box(0.5, 1.4, 0.5), darkMat, w * 0.25, h + 1.2, -0.6, g); // chimney
+  add(box(0.7, 0.18, 0.7), snowMat, w * 0.25, h + 1.98, -0.6, g);
+
+  // Door and windows on the front and back
+  add(box(0.8, 1.4, 0.1), trunkMat, 0, 0.7, d / 2, g);
+  [-1, 1].forEach(side => [-1, 1].forEach(face => {
+    const lit = random() < 0.8;
+    const wx = side * w * 0.3, wz = face * (d / 2 + 0.03);
+    add(box(0.8, 0.8, 0.06), lit ? glowMat : dimMat, wx, 1.35, wz, g);
+    add(box(0.08, 0.8, 0.09), wall, wx, 1.35, wz, g); // window frame
+    add(box(1, 0.14, 0.25), snowMat, wx, 0.9, wz, g); // snowy sill
+  }));
+  // Side windows
+  [-1, 1].forEach(side =>
+    add(box(0.06, 0.8, 0.8), glowMat, side * (w / 2 + 0.03), 1.35, 0, g));
+
+  g.position.set(x, 0.3, z);
+  g.rotation.y = facing;
+  scene.add(g);
+  chimneys.push(new THREE.Vector3(w * 0.25, h + 2.1, -0.6).applyEuler(g.rotation).add(g.position));
+}
+
+// ---------- Pine trees ----------
+const trunkGeo = new THREE.CylinderGeometry(0.2, 0.25, 0.8, 7);
+const tiers = [[1.3, 1.6, 1.4], [1.0, 1.4, 2.3], [0.7, 1.2, 3.1]].map(([r, h, y]) => ({
+  y, h,
+  green: new THREE.ConeGeometry(r, h, 8),
+  snow: new THREE.ConeGeometry(r * 0.55, h * 0.55, 8)
+}));
+
+function pine(x, z, size) {
+  const g = new THREE.Group();
+  add(trunkGeo, trunkMat, 0, 0.4, 0, g);
+  tiers.forEach(t => {
+    add(t.green, pineMat, 0, t.y, 0, g);
+    add(t.snow, snowMat, 0, t.y + t.h * 0.24, 0, g);
+  });
+  g.position.set(x, 0.3, z);
+  g.scale.setScalar(size);
+  scene.add(g);
+}
+
+// ---------- Fill the blocks ----------
+blocks.forEach(([x, w]) => blocks.forEach(([z, d]) => {
+  add(box(w, 0.3, d), snowMat, x, 0.15, z);
+  const treeCorner = Math.floor(random() * 4);
+  [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sz], i) => {
+    const px = x + sx * 3.5, pz = z + sz * 3.5;
+    if (i === treeCorner) {
+      pine(px - 1.2, pz, 0.8 + random() * 0.4);
+      pine(px + 1.3, pz + 1, 0.6 + random() * 0.4);
+    } else {
+      house(px, pz, sz > 0 ? 0 : Math.PI);
+    }
+  });
+}));
+
+// A ring of forest around the town
+for (let i = 0; i < 160; i++) {
+  const along = random() * 100 - 50, out = 42 + random() * 18;
+  const [x, z] = [[along, out], [along, -out], [out, along], [-out, along]][i % 4];
+  if (streets.every(s => Math.abs(x - s) > 4 && Math.abs(z - s) > 4)) {
+    pine(x, z, 0.8 + random() * 0.7);
+  }
+}
+
+// ---------- Street lamps ----------
+const poleGeo = new THREE.CylinderGeometry(0.1, 0.14, 3.6, 8);
+const bulbGeo = new THREE.SphereGeometry(0.32, 12, 10);
+const poolGeo = new THREE.PlaneGeometry(8, 8);
+const glow = (opacity) => ({
+  map: dot, color: '#FFD27A', opacity, transparent: true,
+  depthWrite: false, blending: THREE.AdditiveBlending
+});
+const haloMat = new THREE.SpriteMaterial(glow(0.7));
+const poolMat = new THREE.MeshBasicMaterial(glow(0.35));
+
+function lamp(x, z) {
+  add(poleGeo, darkMat, x, 2.1, z);
+  add(bulbGeo, glowMat, x, 4, z).castShadow = false;
+  add(box(0.8, 0.15, 0.8), snowMat, x, 4.35, z);
+  const halo = new THREE.Sprite(haloMat);
+  halo.position.set(x, 4, z);
+  halo.scale.set(3, 3, 1);
+  scene.add(halo);
+  const pool = new THREE.Mesh(poolGeo, poolMat); // warm light on the snow
+  pool.rotation.x = -Math.PI / 2;
+  pool.position.set(x, 0.44, z);
+  scene.add(pool);
+}
+streets.forEach(x => streets.forEach(z => lamp(x + 3.7, z + 3.7)));
+streets.forEach(s => [-30, -10, 10, 30].forEach(p => {
+  lamp(p, s - 3.7);
+  lamp(s - 3.7, p);
+}));
+
+// ---------- Falling snow ----------
+const FLAKES = 2500;
+const positions = new Float32Array(FLAKES * 3);
+for (let i = 0; i < FLAKES; i++) {
+  positions.set([Math.random() * 100 - 50, Math.random() * 40, Math.random() * 100 - 50], i * 3);
+}
+const flakeGeo = new THREE.BufferGeometry();
+flakeGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+const flakes = new THREE.Points(flakeGeo, new THREE.PointsMaterial({
+  map: dot, size: 0.55, transparent: true, depthWrite: false, opacity: 0.9
+}));
+flakes.frustumCulled = false;
+scene.add(flakes);
+
+// ---------- Snow: one mesh, one height per point ----------
+const STEP = 0.25, N = 313, HALF = 39, BASE = 0.13;
+const snowGeo = new THREE.PlaneGeometry(78, 78, N - 1, N - 1);
+snowGeo.rotateX(-Math.PI / 2);
+const pos = snowGeo.attributes.position.array;
+const nor = snowGeo.attributes.normal.array;
+const col = new Float32Array(N * N * 3);
+snowGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+const height = new Float32Array(N * N);
+const passTime = new Float32Array(N * N).fill(-10);
+const track = new Uint8Array(N * N);
+const onStreet = (x, z, half = 3) => Math.abs(x) <= HALF && Math.abs(z) <= HALF &&
+  streets.some(s => Math.abs(x - s) <= half || Math.abs(z - s) <= half);
+const wetColor = new THREE.Color('#2B303B'), snowColor = new THREE.Color('#EAF2FB');
+const trackColor = new THREE.Color('#8fa6cc'), tmp = new THREE.Color();
+
+for (let i = 0; i < N * N; i++) {
+  const x = pos[i * 3], z = pos[i * 3 + 2];
+  height[i] = onStreet(x, z) ? 0.28 + Math.sin(x * 1.7 + z) * Math.sin(z * 1.3) * 0.025 : -0.5;
+}
+function refresh(r0, r1) {
+  r0 = Math.max(0, r0); r1 = Math.min(N - 1, r1);
+  const h = i => Math.max(0, height[i]);
+  for (let r = r0; r <= r1; r++) for (let c = 0; c < N; c++) {
+    const i = r * N + c, k = i * 3;
+    pos[k + 1] = BASE + height[i];
+    const nx = h(c > 0 ? i - 1 : i) - h(c < N - 1 ? i + 1 : i);
+    const nz = h(r > 0 ? i - N : i) - h(r < N - 1 ? i + N : i);
+    const len = Math.hypot(nx, STEP * 2, nz);
+    nor[k] = nx / len; nor[k + 1] = STEP * 2 / len; nor[k + 2] = nz / len;
+    tmp.copy(wetColor).lerp(snowColor, Math.min(1, h(i) / 0.12));
+    if (track[i]) tmp.lerp(trackColor, 0.7);
+    tmp.toArray(col, k);
+  }
+  ['position', 'normal', 'color'].forEach(name => {
+    const a = snowGeo.attributes[name];
+    a.updateRange.offset = r0 * N * 3;
+    a.updateRange.count = (r1 - r0 + 1) * N * 3;
+    a.needsUpdate = true;
+  });
+}
+refresh(0, N - 1);
+const snowMesh = new THREE.Mesh(snowGeo, new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 30, specular: '#1c2233' }));
+snowMesh.receiveShadow = true;
+snowMesh.frustumCulled = false;
+scene.add(snowMesh);
+
+// ---------- Truck ----------
+const truck = new THREE.Group();
+const orange = mat('#F47B30');
+add(box(2, 0.5, 3.6), darkMat, 0, 0.7, 0, truck);
+add(box(2.1, 1.3, 1.4), orange, 0, 1.6, 0.3, truck);  // cab
+add(box(2.0, 0.6, 0.8), orange, 0, 1.25, 1.4, truck); // hood
+add(box(2.1, 0.7, 1.4), orange, 0, 1.3, -1.15, truck); // bed
+add(box(1.8, 0.6, 0.06), glowMat, 0, 1.85, 1.02, truck); // windscreen
+add(box(0.6, 0.2, 0.3), glowMat, 0, 2.35, 0.3, truck); // roof light
+const wheelGeo = new THREE.CylinderGeometry(0.5, 0.5, 0.45, 14);
+wheelGeo.rotateZ(Math.PI / 2);
+[-1.05, 1.05].forEach(x => [-1.2, 1.2].forEach(z => add(wheelGeo, darkMat, x, 0.5, z, truck)));
+const blade = add(box(3.7, 0.7, 0.18), mat('#FFD27A'), 0, 0.4, 2.35, truck);
+blade.rotation.y = -0.22; // right end sits further back
+scene.add(truck);
+
+const car = { x: 0, z: -34, angle: 0, speed: 0, down: true };
+const keys = {};
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+  if (e.code === 'Space' && !e.repeat) {
+    car.down = !car.down;
+    document.getElementById('blade').textContent = car.down ? 'down' : 'up';
+  }
+  keys[e.code] = true;
+});
+window.addEventListener('keyup', e => keys[e.code] = false);
+window.addEventListener('blur', () => Object.keys(keys).forEach(k => keys[k] = false));
+
+// Visit every snow point near (x, z)
+function near(x, z, radius, fn) {
+  const c0 = Math.max(0, Math.ceil((x - radius + HALF) / STEP)), c1 = Math.min(N - 1, Math.floor((x + radius + HALF) / STEP));
+  const r0 = Math.max(0, Math.ceil((z - radius + HALF) / STEP)), r1 = Math.min(N - 1, Math.floor((z + radius + HALF) / STEP));
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    const i = r * N + c;
+    if (height[i] >= 0) fn(i, c * STEP - HALF, r * STEP - HALF);
+  }
+}
+
+function plow(time) {
+  const fx = Math.sin(car.angle), fz = Math.cos(car.angle);
+  const rx = -fz, rz = fx; // the driver's right
+  const place = (u, f) => [car.x + rx * u + fx * f, car.z + rz * u + fz * f];
+  let minZ = car.z, maxZ = car.z, changed = false;
+  const touch = z => { minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z); changed = true; };
+
+  if (car.down && car.speed > 0.2) {
+    let load = 0;
+    near(car.x + fx * 2.3, car.z + fz * 2.3, 2.3, (i, x, z) => {
+      const u = (x - car.x) * rx + (z - car.z) * rz;
+      const f = (x - car.x) * fx + (z - car.z) * fz;
+      const edge = 2.35 - u / 1.8 * 0.4;
+      if (Math.abs(u) > 1.85 || f > edge + 0.15 || f < edge - 0.5) return;
+      if (time - passTime[i] < 0.6) { passTime[i] = time; if (height[i] < 0.06) return; }
+      // First pass leaves thin patches, the next pass reaches wet road
+      const patchy = Math.sin(x * 2.3 + Math.sin(z * 1.9) * 2) + Math.sin(z * 2.7 + x) > 0.9;
+      const left = height[i] > 0.06 && patchy ? 0.04 : 0;
+      load += Math.max(0, height[i] - left);
+      height[i] = Math.min(height[i], left);
+      passTime[i] = time; track[i] = 0; touch(z);
+    });
+    car.thrown = load;
+    // Drop most of the load in lumps along the right side
+    let amount = load * 0.9;
+    for (let n = 0; amount > 0.01 && n < 40; n++) {
+      const [bx, bz] = place(2.3 + Math.random() * 0.8, 1.5 + Math.random() * 0.6);
+      if (!onStreet(bx, bz)) continue;
+      const lump = Math.min(amount, 0.5);
+      const spots = [];
+      near(bx, bz, 0.45, i => { if (height[i] < 1.1) spots.push(i); });
+      if (!spots.length) continue;
+      spots.forEach(i => {
+        height[i] += lump / spots.length * (0.4 + Math.random() * 1.2);
+        track[i] = 0;
+      });
+      amount -= lump;
+      touch(bz - 0.5); touch(bz + 0.5);
+    }
+  } else if (!car.down && Math.abs(car.speed) > 0.2) {
+    [-1.05, 1.05].forEach(u => [-1.2, 1.2].forEach(f => {
+      const [wx, wz] = place(u, f);
+      near(wx, wz, 0.3, i => {
+        if (track[i] || height[i] < 0.08) return;
+        height[i] *= 0.6; track[i] = 1; touch(wz);
+      });
+    }));
+  }
+  if (changed) refresh(Math.floor((minZ - 2.5 + HALF) / STEP), Math.ceil((maxZ + 2.5 + HALF) / STEP));
+}
+
+// Body and blade lean, wheels stay flat
+const body = new THREE.Group();
+truck.children.filter(m => m.geometry !== wheelGeo).forEach(m => body.add(m));
+truck.add(body);
+Object.assign(car, { vx: 0, vz: 0, yaw: 0, roll: 0, coins: 100 });
+
+// ---------- Parked cars ----------
+const parked = [[2.1,-10,0], [-2.1,11,0], [-22.1,-30,0], [22.1,9,0], [17.9,-29,0],
+  [-10,-17.9,1], [11,2.1,1], [-31,22.1,1], [29,17.9,1], [9,-22.1,1]].map(([x, z, side], n) => {
+  const g = new THREE.Group(), paint = walls[n % walls.length];
+  add(box(1.6, 0.7, 3), paint, 0, 0.75, 0, g);
+  add(box(1.45, 0.6, 1.5), dimMat, 0, 1.4, -0.2, g);
+  add(box(1.55, 0.18, 1.6), snowMat, 0, 1.79, -0.2, g);
+  [-0.75, 0.75].forEach(wx => [-0.95, 0.95].forEach(wz => add(box(0.3, 0.6, 0.6), darkMat, wx, 0.35, wz, g)));
+  g.position.set(x, 0.12, z);
+  g.rotation.y = side * Math.PI / 2;
+  scene.add(g);
+  const ax = side ? 0.7 : 0, az = side ? 0 : 0.7;
+  return { g, hitAt: -10, circles: [[x - ax, z - az], [x + ax, z + az]] };
+});
+
+function heightAt(x, z) {
+  const c = Math.round((x + HALF) / STEP), r = Math.round((z + HALF) / STEP);
+  return c < 0 || r < 0 || c >= N || r >= N ? 0 : Math.max(0, height[r * N + c]);
+}
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+// Smallest move that brings a coordinate back onto a street
+const toStreet = v => streets.map(s => clamp(v, s - 3, s + 3) - v)
+  .reduce((best, d) => Math.abs(d) < Math.abs(best) ? d : best, 999);
+
+function keepOnStreets() {
+  const fx = Math.sin(car.angle), fz = Math.cos(car.angle);
+  [[1.7, 2.2], [-1.7, 2.2], [1.1, -1.8], [-1.1, -1.8]].forEach(([u, f]) => {
+    const px = car.x - fz * u + fx * f, pz = car.z + fx * u + fz * f;
+    let dx = clamp(px, -HALF, HALF) - px, dz = clamp(pz, -HALF, HALF) - pz;
+    if (!onStreet(px + dx, pz + dz)) {
+      const sx = toStreet(px + dx), sz = toStreet(pz + dz);
+      if (Math.abs(sx) < Math.abs(sz)) dx += sx; else dz += sz;
+    }
+    car.x += dx; car.z += dz;
+    if (dx && dx * car.vx < 0) car.vx = 0;
+    if (dz && dz * car.vz < 0) car.vz = 0;
+  });
+}
+
+function hitCars(time) {
+  const fx = Math.sin(car.angle), fz = Math.cos(car.angle);
+  parked.forEach(p => {
+    [-1, 0.4, 1.7].forEach(f => p.circles.forEach(([cx, cz]) => {
+      const dx = car.x + fx * f - cx, dz = car.z + fz * f - cz;
+      const dist = Math.hypot(dx, dz), overlap = 2.05 - dist;
+      if (overlap <= 0 || !dist) return;
+      const nx = dx / dist, nz = dz / dist, into = car.vx * nx + car.vz * nz;
+      car.x += nx * overlap; car.z += nz * overlap;
+      if (into >= 0) return;
+      car.vx -= into * nx * 1.3; car.vz -= into * nz * 1.3;
+      if (into < -0.8 && time - p.hitAt > 1.5) {
+        p.hitAt = time;
+        car.coins = Math.max(0, car.coins - 10);
+        document.getElementById('coins').textContent = car.coins;
+        const hud = document.getElementById('hud');
+        hud.classList.add('hit');
+        setTimeout(() => hud.classList.remove('hit'), 500);
+      }
+    }));
+    const t = time - p.hitAt; // a hit car wobbles
+    p.g.rotation.z = t < 0.8 ? Math.sin(t * 25) * 0.08 * (1 - t / 0.8) : 0;
+  });
+}
+
+function drive(dt, time) {
+  const gas = (keys.ArrowUp || keys.KeyW ? 1 : 0) - (keys.ArrowDown || keys.KeyS ? 1 : 0);
+  const turn = (keys.ArrowLeft || keys.KeyA ? 1 : 0) - (keys.ArrowRight || keys.KeyD ? 1 : 0);
+  let fx = Math.sin(car.angle), fz = Math.cos(car.angle);
+  let forward = car.vx * fx + car.vz * fz;
+
+  // Snow piled in front of the blade slows the truck
+  let ahead = 0;
+  [-1.5, -0.75, 0, 0.75, 1.5].forEach(u => ahead += heightAt(car.x - fz * u + fx * 2.7, car.z + fx * u + fz * 2.7) / 5);
+  const under = heightAt(car.x, car.z);
+  const load = car.down ? Math.min(1, ahead / 0.6) : Math.min(0.3, under);
+  const top = gas > 0 ? (car.down ? 8 : 13) * (1 - 0.65 * load) : 4;
+  const rate = gas === 0 ? 3 : gas * forward < 0 ? 8 : (car.down ? 2.8 : 4) * (1 - 0.5 * load);
+  forward += clamp(gas * top - forward, -rate * dt, rate * dt);
+
+  // Heavy steering, then the old sideways motion fades: slowly on snow, fast on road
+  car.yaw += (turn * 1.5 * clamp(forward / 4, -1, 1) - car.yaw) * Math.min(1, dt * 4);
+  let side = car.vx * -fz + car.vz * fx;
+  side *= Math.exp(-(9 - 7.5 * Math.min(1, under / 0.2)) * dt);
+  car.vx = fx * forward - fz * side;
+  car.vz = fz * forward + fx * side;
+  car.angle += car.yaw * dt;
+  car.x += car.vx * dt;
+  car.z += car.vz * dt;
+  hitCars(time);
+  keepOnStreets();
+
+  fx = Math.sin(car.angle); fz = Math.cos(car.angle);
+  car.speed = car.vx * fx + car.vz * fz;
+  car.roll += (clamp(car.yaw * car.speed * 0.012, -0.13, 0.13) - car.roll) * Math.min(1, dt * 5);
+  body.rotation.z = car.roll;
+  truck.position.set(car.x, 0.12, car.z);
+  truck.rotation.y = car.angle;
+  blade.position.y += ((car.down ? 0.4 : 1.0) - blade.position.y) * Math.min(1, dt * 8);
+  plow(time);
+}
+
+// ---------- Map and radio calls ----------
+const map = document.getElementById('map').getContext('2d');
+const radio = document.getElementById('radio');
+const underCar = (x, z) => parked.some(p => p.circles.some(([cx, cz]) => Math.hypot(x - cx, z - cz) < 1));
+const roadPoints = [];
+for (let i = 0; i < N * N; i++) {
+  const x = pos[i * 3], z = pos[i * 3 + 2];
+  if (onStreet(x, z) && !underCar(x, z)) roadPoints.push({ i, cell: Math.floor((z + HALF) / 1.51) * 52 + Math.floor((x + HALF) / 1.51) });
+}
+const isClear = i => height[i] < 0.05;
+
+function drawMap() {
+  const total = new Uint16Array(52 * 52), done = new Uint16Array(52 * 52);
+  let count = 0;
+  roadPoints.forEach(p => {
+    total[p.cell]++;
+    if (isClear(p.i)) { done[p.cell]++; count++; }
+  });
+  pct = count / roadPoints.length;
+  document.getElementById('clear').textContent = Math.floor(count / roadPoints.length * 100) + '%';
+  map.clearRect(0, 0, 156, 156);
+  total.forEach((n, c) => {
+    if (!n) return;
+    map.fillStyle = '#' + tmp.copy(snowColor).lerp(wetColor, done[c] / n).getHexString();
+    map.fillRect((c % 52) * 3, Math.floor(c / 52) * 3, 3, 3);
+  });
+  const dot2 = (x, z, color, r) => {
+    map.fillStyle = color;
+    map.beginPath();
+    map.arc((x + HALF) * 2, (z + HALF) * 2, r, 0, Math.PI * 2);
+    map.fill();
+  };
+  if (job) dot2(job.x, job.z, '#FFD27A', 7);
+  dot2(car.x, car.z, '#F47B30', 5);
+}
+
+const beam = new THREE.Group();
+const beamMat = new THREE.MeshBasicMaterial({ color: '#FFD27A', transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+add(new THREE.CylinderGeometry(1.2, 2.5, 24, 24, 1, true), beamMat, 0, 12, 0, beam).castShadow = false;
+const ring = add(new THREE.RingGeometry(2.3, 2.6, 32), glowMat, 0, 0.55, 0, beam);
+ring.rotation.x = -Math.PI / 2;
+ring.castShadow = false;
+beam.visible = false;
+scene.add(beam);
+
+const spotPoints = (x, z) => {
+  const list = [];
+  near(x, z, 2.5, (i, px, pz) => { if (Math.hypot(px - x, pz - z) <= 2.5 && onStreet(px, pz)) list.push(i); });
+  return list;
+};
+const share = list => list.filter(isClear).length / list.length;
+let job = null, wait = 12, quiet = 0, mapWait = 0;
+
+function say(text, seconds) {
+  radio.textContent = text;
+  radio.classList.add('on');
+  quiet = seconds;
+}
+
+function newJob() {
+  for (let tries = 0; tries < 30; tries++) {
+    const s = Math.floor(Math.random() * 3), along = Math.random() * 66 - 33, vertical = Math.random() < 0.5;
+    const x = vertical ? streets[s] : along, z = vertical ? along : streets[s];
+    const far = Math.abs(x - car.x) + Math.abs(z - car.z);
+    if (far < 15 || far > 60 || underCar(x, z)) continue;
+    if (parked.some(p => p.circles.some(([cx, cz]) => Math.hypot(x - cx, z - cz) < 5))) continue;
+    const points = spotPoints(x, z);
+    if (share(points) > 0.25) continue;
+    const name = vertical ? ['Maple Street', 'Birch Street', 'Cedar Street'][s] : ['North Road', 'Main Road', 'South Road'][s];
+    job = { x, z, points, name, left: 35 };
+    beam.position.set(x, 0, z);
+    beam.visible = true;
+    return;
+  }
+  wait = 10;
+}
+
+function mission(dt) {
+  if (job) {
+    job.left -= dt;
+    const part = Math.min(100, Math.floor(share(job.points) / 0.75 * 100));
+    say(`Radio: please clear the light beam on ${job.name}. ${Math.ceil(job.left)} seconds left, ${part}% done.`, 4);
+    if (part >= 100 || job.left <= 0) {
+      if (part >= 100) {
+        car.coins += 25;
+        document.getElementById('coins').textContent = car.coins;
+        say(`Radio: lovely work on ${job.name}. You earned 25 coins.`, 5);
+      } else say('Radio: time is up. No worries, we will call again.', 5);
+      job = null;
+      beam.visible = false;
+      wait = 25 + Math.random() * 20;
+    }
+  } else {
+    if ((quiet -= dt) <= 0) radio.classList.remove('on');
+    if ((wait -= dt) <= 0) newJob();
+  }
+  if ((mapWait -= dt) <= 0) { drawMap(); mapWait = 0.2; }
+}
+
+// ---------- Nights ----------
+const startHeight = height.slice();
+const el = id => document.getElementById(id);
+let night = 1, nightTime = 0, pct = 0, done = false, regrow = 0;
+
+function nightStep(dt) {
+  nightTime += dt;
+  const clockText = `${Math.floor(nightTime / 60)}:${String(Math.floor(nightTime % 60)).padStart(2, '0')}`;
+  el('clock').textContent = `Night ${night}, ${clockText}`;
+  if (night > 1 && (regrow += dt) >= 1) { // fresh snow settles again
+    const amount = Math.min(0.00025, 0.0002 + (night - 2) * 0.000025) * regrow;
+    roadPoints.forEach(({ i }) => height[i] = Math.min(Math.max(height[i], startHeight[i]), height[i] + amount));
+    regrow = 0;
+    refresh(0, N - 1);
+  }
+  if (pct >= 0.9) {
+    done = true;
+    const stars = nightTime <= 240 ? 3 : nightTime <= 360 ? 2 : 1;
+    el('result').textContent = `Night ${night} is clear in ${clockText}.`;
+    el('stars').textContent = '★'.repeat(stars) + '☆'.repeat(3 - stars);
+    el('stars').setAttribute('aria-label', `${stars} of 3 stars`);
+    el('next').textContent = `Start night ${night + 1}`;
+    el('night').hidden = false;
+    setTimeout(() => el('next').focus(), 600);
+  }
+}
+
+el('next').addEventListener('click', () => {
+  night++; nightTime = 0; pct = 0; regrow = 0; done = false;
+  height.set(startHeight); passTime.fill(-10); track.fill(0); refresh(0, N - 1);
+  Object.assign(car, { x: 0, z: -34, angle: 0, speed: 0, vx: 0, vz: 0, yaw: 0, roll: 0, down: true });
+  Object.keys(keys).forEach(k => keys[k] = false);
+  el('blade').textContent = 'down';
+  job = null; beam.visible = false; wait = 12; quiet = 0; radio.classList.remove('on');
+  el('night').hidden = true;
+  el('next').blur();
+});
+
+// ---------- Particles: powder and chimney smoke ----------
+function cloud(count, color, size, opacity) {
+  const p = new Float32Array(count * 3).fill(-10);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  const points = new THREE.Points(g, new THREE.PointsMaterial({ map: dot, color, size, opacity, transparent: true, depthWrite: false }));
+  points.frustumCulled = false;
+  scene.add(points);
+  return { p, g };
+}
+const powder = cloud(400, '#ffffff', 0.7, 0.75);
+const flying = Array.from({ length: 400 }, () => ({ life: 0, vx: 0, vy: 0, vz: 0 }));
+let nextFlake = 0;
+const smoke = cloud(chimneys.length * 6, '#b9c4da', 1.3, 0.3);
+
+// ---------- Headlights and roof light ----------
+const spot = new THREE.SpotLight('#ffe9b8', 1.1, 22, 0.55, 0.7);
+spot.position.set(0, 1.5, 2);
+spot.target.position.set(0, 0, 9);
+body.add(spot, spot.target);
+const beamGeo = new THREE.ConeGeometry(1.1, 6, 16, 1, true);
+beamGeo.rotateX(-Math.PI / 2);
+beamGeo.translate(0, 0, 3);
+const lightMat = new THREE.MeshBasicMaterial({ color: '#ffe9b8', transparent: true, opacity: 0.09, depthWrite: false, blending: THREE.AdditiveBlending });
+[-0.65, 0.65].forEach(x => {
+  const cone = new THREE.Mesh(beamGeo, lightMat);
+  cone.position.set(x, 1.25, 1.85);
+  cone.rotation.x = 0.1;
+  body.add(cone);
+});
+const roofMat = new THREE.MeshBasicMaterial();
+body.children.find(m => m.position.y === 2.35).material = roofMat;
+const flash = new THREE.Sprite(new THREE.SpriteMaterial(glow(0.8)));
+flash.material.color.set('#F47B30');
+flash.position.set(0, 2.45, 0.3);
+flash.scale.set(2, 2, 1);
+body.add(flash);
+
+// ---------- Sound, made in code ----------
+let audio = null, muted = false;
+function startSound() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (audio || !Ctx) return;
+  const ctx = new Ctx();
+  const chain = (source, type, freq) => {
+    const filter = ctx.createBiquadFilter(), gain = ctx.createGain();
+    filter.type = type; filter.frequency.value = freq; gain.gain.value = 0;
+    source.connect(filter).connect(gain).connect(ctx.destination);
+    source.start();
+    return { filter, gain };
+  };
+  const engine = ctx.createOscillator();
+  engine.type = 'sawtooth';
+  const noise = ctx.createBufferSource();
+  noise.buffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+  const data = noise.buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  noise.loop = true;
+  audio = { ctx, engine, hum: chain(engine, 'lowpass', 220), scrape: chain(noise, 'bandpass', 1400) };
+}
+window.addEventListener('keydown', e => {
+  startSound();
+  if (audio) audio.ctx.resume();
+  if (e.code === 'KeyM' && !e.repeat) muted = !muted;
+  if (e.code === 'KeyC' && !e.repeat) setCab(!cab);
+});
+window.addEventListener('pointerdown', () => { startSound(); if (audio) audio.ctx.resume(); });
+document.addEventListener('visibilitychange', () => {
+  if (audio) document.hidden ? audio.ctx.suspend() : audio.ctx.resume();
+});
+
+// ---------- Cab camera ----------
+let cab = false;
+function setCab(on) {
+  cab = on;
+  camera.fov = on ? 70 : 40;
+  camera.near = on ? 0.2 : 1;
+  camera.updateProjectionMatrix();
+  if (!on) resize();
+}
+
+function effects(dt, time) {
+  const rx = -Math.cos(car.angle), rz = Math.sin(car.angle), fx = rz, fz = -rx;
+  // Powder flies off the right end of the blade
+  for (let n = Math.min(8, Math.ceil((car.thrown || 0) / 2)); n > 0 && !done; n--) {
+    const i = nextFlake = (nextFlake + 1) % 400, v = flying[i];
+    const u = 1.6 + Math.random() * 0.4, f = 2 + Math.random() * 0.4, out = 2 + Math.random() * 2.5;
+    powder.p.set([car.x + rx * u + fx * f, 0.5, car.z + rz * u + fz * f], i * 3);
+    Object.assign(v, { life: 0.9, vx: rx * out + car.vx * 0.5, vy: 1.5 + Math.random() * 2.5, vz: rz * out + car.vz * 0.5 });
+  }
+  car.thrown = 0;
+  flying.forEach((v, i) => {
+    if (v.life <= 0) return;
+    v.life -= dt; v.vy -= 8 * dt;
+    powder.p[i * 3] += v.vx * dt;
+    powder.p[i * 3 + 1] = v.life > 0 ? powder.p[i * 3 + 1] + v.vy * dt : -10;
+    powder.p[i * 3 + 2] += v.vz * dt;
+  });
+  chimneys.forEach((c, n) => {
+    for (let k = 0; k < 6; k++) {
+      const age = (time * 0.18 + k / 6 + n * 0.37) % 1;
+      smoke.p.set([c.x + age * 1.4 + Math.sin(age * 6 + n) * 0.25, c.y + age * 3.2, c.z + age * 0.5], (n * 6 + k) * 3);
+    }
+  });
+  powder.g.attributes.position.needsUpdate = smoke.g.attributes.position.needsUpdate = true;
+
+  const on = (time % 0.9) < 0.45;
+  roofMat.color.set(on ? '#F47B30' : '#5a3a2a');
+  flash.visible = on;
+
+  if (cab) {
+    truck.updateMatrixWorld();
+    camera.position.copy(truck.localToWorld(new THREE.Vector3(0, 2.6, 1.1)));
+    camera.lookAt(truck.localToWorld(new THREE.Vector3(0, 0.8, 9)));
+  }
+  if (audio) {
+    const t = audio.ctx.currentTime, speed = Math.abs(car.speed), quietNow = muted || done;
+    audio.engine.frequency.setTargetAtTime(42 + speed * 6, t, 0.2);
+    audio.hum.gain.gain.setTargetAtTime(quietNow ? 0 : 0.07 + speed * 0.004, t, 0.1);
+    audio.scrape.gain.gain.setTargetAtTime(quietNow || !car.down || speed < 0.3 ? 0 : Math.min(0.09, 0.015 + speed * 0.006), t, 0.08);
+  }
+}
+
+// ---------- Animation ----------
+const clock = new THREE.Clock();
+function animate() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const time = clock.elapsedTime;
+  for (let i = 0; i < FLAKES; i++) {
+    const j = i * 3;
+    positions[j] += Math.sin(time * 0.6 + i) * 0.4 * dt; // gentle sway
+    positions[j + 1] -= (1.2 + (i % 5) * 0.25) * dt;     // slow fall
+    if (positions[j + 1] < 0) positions[j + 1] = 40;     // back to the sky
+  }
+  flakeGeo.attributes.position.needsUpdate = true;
+  if (!done) { drive(dt, time); mission(dt); nightStep(dt); }
+  effects(dt, time);
+  renderer.render(scene, camera);
+  requestAnimationFrame(animate);
+}
+animate();
+} catch (e) {
+  console.error(e);
+  document.getElementById('error').style.display = 'block';
+}
+</script>
+</body>
+</html>
